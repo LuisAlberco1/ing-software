@@ -3,7 +3,7 @@
  
 {% block title %}Productos{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="{% static 'css/inventario/productos.css' %}?v=5">
+<link rel="stylesheet" href="{% static 'css/inventario/productos.css' %}">
 {% endblock %}
 
 {% block content %}
@@ -69,7 +69,7 @@
             <tbody>
             {% for producto in page_obj %}
                 <tr>
-                    <td><a href="{% url 'inventario:producto_detalle' producto.pk %}">{{ producto.nombre }}</a></td>
+                    <td><a href="{% url 'inventario:producto_detalle' producto.pk %}?return_url={{ request.get_full_path|urlencode }}">{{ producto.nombre }}</a></td>
                     <td>{{ producto.sku }}</td>
                     <td>{{ producto.categoria.nombre }}</td>
                     <td>{{ producto.marca.nombre }}</td>
@@ -81,28 +81,26 @@
                     <td>{% if producto.creado_por %}{{ producto.creado_por.get_username }}{% else %}Sin asignar{% endif %}</td>
                     <td><span class="status-badge {% if producto.activo %}status-active{% else %}status-inactive{% endif %}">{% if producto.archivado %}Retirado{% elif producto.activo %}Activo{% else %}Inactivo{% endif %}</span></td>
                     <td class="actions-cell">
-                        <div class="row-actions">
-                            <a href="{% url 'inventario:producto_detalle' producto.pk %}">Ver detalle</a>
-                            {% if not producto.archivado %}
-                                {% if user.is_superuser or perms.inventario.change_producto %}
-                                    <a href="{% url 'inventario:producto_editar' producto.pk %}">Editar</a>
-                                    <form method="post" action="{% url 'inventario:producto_cambiar_estado' producto.pk %}" onsubmit="return confirm('{% if producto.activo %}¿Desactivar este producto? Se conservarán el stock y el historial.{% else %}¿Activar nuevamente este producto?{% endif %}');">
-                                        {% csrf_token %}<button type="submit" class="{% if producto.activo %}button-danger-link{% else %}button-action-link{% endif %}">{% if producto.activo %}Desactivar{% else %}Activar{% endif %}</button>
-                                    </form>
-                                    {% if not producto.activo %}
-                                        {% if perms.inventario.delete_producto or user.is_superuser %}
-                                    <form method="post" action="{% url 'inventario:producto_eliminar' producto.pk %}" onsubmit="return confirm('¿Retirar definitivamente {{ producto.nombre|escapejs }} del catálogo? Ya no se podrá activar ni usar en nuevos movimientos. Se conservarán el stock y todos los registros históricos.');">
-                                        {% csrf_token %}<button type="submit" class="button-danger-link">Eliminar del catálogo</button>
-                                    </form>
-                                        {% endif %}
-                                    {% endif %}
-                                {% else %}
-                                    <span class="muted-action">Solo una cuenta autorizada puede editar</span>
-                                {% endif %}
-                            {% else %}
-                                <span class="muted-action">Retirado del catálogo; historial conservado</span>
+                        <a href="{% url 'inventario:producto_detalle' producto.pk %}?return_url={{ request.get_full_path|urlencode }}">Ver detalle y existencias</a>
+                        {% if not producto.archivado %}
+                            {% if user.is_superuser or perms.inventario.change_producto %}
+                        <a href="{% url 'inventario:producto_editar' producto.pk %}">Editar</a>
+                        <form method="post" action="{% url 'inventario:producto_cambiar_estado' producto.pk %}" onsubmit="return confirm('{% if producto.activo %}¿Desactivar este producto? Se conservarán el stock y el historial.{% else %}¿Activar nuevamente este producto?{% endif %}');">
+                            {% csrf_token %}<button type="submit" class="{% if producto.activo %}button-danger-link{% else %}button-action-link{% endif %}">{% if producto.activo %}Desactivar{% else %}Activar{% endif %}</button>
+                        </form>
+                        {% if not producto.activo %}
+                            {% if perms.inventario.delete_producto or user.is_superuser %}
+                        <form method="post" action="{% url 'inventario:producto_eliminar' producto.pk %}" onsubmit="return confirm('¿Retirar definitivamente {{ producto.nombre|escapejs }} del catálogo? Ya no se podrá activar ni usar en nuevos movimientos. Se conservarán el stock y todos los registros históricos.');">
+                            {% csrf_token %}<button type="submit" class="button-danger-link">Eliminar del catálogo</button>
+                        </form>
                             {% endif %}
-                        </div>
+                        {% endif %}
+                            {% else %}
+                        <span class="muted-action">Solo una cuenta autorizada puede editar</span>
+                            {% endif %}
+                        {% else %}
+                        <span class="muted-action">Retirado del catálogo; historial conservado</span>
+                        {% endif %}
                     </td>
                 </tr>
             {% empty %}
@@ -114,11 +112,11 @@
     {% if page_obj.paginator.num_pages > 1 %}
     <nav class="table-pagination" aria-label="Paginación del catálogo">
         {% if page_obj.has_previous %}
-        <a class="button button-secondary" data-live-page href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Anterior</a>
+        <a class="button button-secondary" href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Anterior</a>
         {% endif %}
         <span>Página {{ page_obj.number }} de {{ page_obj.paginator.num_pages }}</span>
         {% if page_obj.has_next %}
-        <a class="button button-secondary" data-live-page href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Siguiente</a>
+        <a class="button button-secondary" href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Siguiente</a>
         {% endif %}
     </nav>
     {% endif %}

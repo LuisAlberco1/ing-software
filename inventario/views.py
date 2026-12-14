@@ -1,9 +1,6 @@
 import logging
-import calendar
-import smtplib
-from collections import defaultdict
-from datetime import datetime, timedelta
-from pathlib import Path
+from datetime import timedelta
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from django.contrib import messages
@@ -22,7 +19,9 @@ from django.db.models import Count, Prefetch, Q, Sum
 from django.db.models.functions import Coalesce
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 
 from .forms import (
@@ -36,7 +35,6 @@ from .forms import (
     PerfilForm,
     ProductoForm,
 )
-from .image_processing import ajustar_imagen_producto
 from .models import (
     CategoriaProducto,
     DetalleMovimiento,
@@ -56,7 +54,6 @@ from .services import (
     clasificar_stock,
     registrar_movimiento_stock,
 )
-from .notifications import enviar_alerta_stock_bajo
 from .roles import ADMIN_GROUP_NAME
 from .session_utils import (
     ACCESS_RECORD_SESSION_KEY,
@@ -64,32 +61,6 @@ from .session_utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _notificar_stock_bajo(request, resultado, producto, inventario):
-    try:
-        enviado = enviar_alerta_stock_bajo(
-            producto=producto,
-            inventario=inventario,
-            stock_anterior=resultado.stock_anterior,
-            stock_nuevo=resultado.stock_nuevo,
-        )
-    except (OSError, smtplib.SMTPException, ValueError):
-        logger.exception("No se pudo enviar la alerta de stock bajo")
-        messages.warning(
-            request,
-            "El movimiento se registró, pero no se pudo enviar la alerta por correo. "
-            "Comprueba la configuración SMTP.",
-        )
-        return
-
-    if enviado is True:
-        messages.info(request, "Se envió una alerta de stock bajo al correo configurado.")
-    elif enviado is False:
-        messages.warning(
-            request,
-            "El movimiento se registró, pero el servidor de correo no confirmó el envío.",
-        )
 
 
 def _delete_product_image_file(file_name):
@@ -110,32 +81,6 @@ def dashboard(request):
     stats = None
     alertas_stock = []
     movimientos_recientes = []
-    grafico_movimientos = []
-    grafico_maximo = 1
-    productos_mayor_entrada = []
-    productos_menor_entrada = []
-    productos_mayor_salida = []
-    productos_menor_salida = []
-
-    # Filtros del dashboard. El gráfico admite año, mes, tipo y producto.
-    fecha_actual = timezone.localdate()
-    try:
-        anio_filtro = int(request.GET.get("anio", fecha_actual.year))
-    except (TypeError, ValueError):
-        anio_filtro = fecha_actual.year
-    try:
-        mes_filtro = int(request.GET.get("mes", 0) or 0)
-        if mes_filtro < 0 or mes_filtro > 12:
-            mes_filtro = 0
-    except (TypeError, ValueError):
-        mes_filtro = 0
-    tipo_filtro = request.GET.get("tipo", "todos")
-    if tipo_filtro not in ("todos", "entrada", "salida"):
-        tipo_filtro = "todos"
-    try:
-        producto_filtro = int(request.GET.get("producto", 0) or 0)
-    except (TypeError, ValueError):
-        producto_filtro = 0
 
     try:
         stocks_activos = Stock.objects.filter(
@@ -147,120 +92,38 @@ def dashboard(request):
             unidades_stock=Coalesce(Sum("cantidad_actual"), 0),
             productos_stock_bajo=Count(
                 "producto_id",
-                filter=Q(cantidad_actual__gt=0, cantidad_actual__lte=LOW_STOCK_THRESHOLD),
+                filter=Q(
+                    cantidad_actual__gt=0,
+                    cantidad_actual__lte=LOW_STOCK_THRESHOLD,
+                ),
             ),
-            productos_agotados=Count("producto_id", filter=Q(cantidad_actual=0)),
+            productos_agotados=Count(
+                "producto_id",
+                filter=Q(cantidad_actual=0),
+            ),
         )
         alertas_stock = list(
             stocks_activos.select_related("producto", "inventario")
             .filter(cantidad_actual__lte=LOW_STOCK_THRESHOLD)
             .order_by("cantidad_actual", "producto__nombre", "inventario__nombre")[:5]
         )
-
-        productos_filtro = Producto.objects.filter(activo=True, archivado=False).order_by("nombre")
-        # Excluir movimientos sin fecha antes de obtener los años.
-        # Algunas bases de datos antiguas pueden contener NULL aunque el modelo
-        # actual defina fecha como obligatoria.
-        anios_disponibles = list(
-            MovimientoInventario.objects.filter(fecha__isnull=False).dates(
-                "fecha", "year", order="DESC"
-            )
-        )
-        anios = sorted(
-            {fecha.year for fecha in anios_disponibles if fecha is not None}
-            | {fecha_actual.year},
-            reverse=True,
-        )
-
         if request.user.has_perm("inventario.view_movimientoinventario"):
             movimientos_recientes = list(
                 DetalleMovimiento.objects.select_related(
-                    "producto", "movimiento__tipo_movimiento"
-                ).order_by("-movimiento__fecha", "-movimiento__id_movimiento", "-id_detalle_movimiento")[:5]
+                    "producto",
+                    "movimiento__tipo_movimiento",
+                ).order_by(
+                    "-movimiento__fecha",
+                    "-movimiento__id_movimiento",
+                    "-id_detalle_movimiento",
+                )[:5]
             )
-
-            # Rango temporal: año/mes seleccionados o, por defecto, mes actual + cinco siguientes.
-            if mes_filtro:
-                inicio_periodo = timezone.make_aware(datetime(anio_filtro, mes_filtro, 1))
-                if mes_filtro == 12:
-                    fin_periodo = timezone.make_aware(datetime(anio_filtro + 1, 1, 1))
-                else:
-                    fin_periodo = timezone.make_aware(datetime(anio_filtro, mes_filtro + 1, 1))
-                meses = [(anio_filtro, mes_filtro)]
-            elif request.GET.get("anio"):
-                inicio_periodo = timezone.make_aware(datetime(anio_filtro, 1, 1))
-                fin_periodo = timezone.make_aware(datetime(anio_filtro + 1, 1, 1))
-                meses = [(anio_filtro, mes) for mes in range(1, 13)]
-            else:
-                meses = []
-                for desplazamiento in range(6):
-                    indice_mes = fecha_actual.month - 1 + desplazamiento
-                    anio = fecha_actual.year + indice_mes // 12
-                    mes = indice_mes % 12 + 1
-                    meses.append((anio, mes))
-                inicio_periodo = timezone.make_aware(datetime(meses[0][0], meses[0][1], 1))
-                ultimo_anio, ultimo_mes = meses[-1]
-                fin_periodo = (timezone.make_aware(datetime(ultimo_anio + 1, 1, 1)) if ultimo_mes == 12
-                               else timezone.make_aware(datetime(ultimo_anio, ultimo_mes + 1, 1)))
-
-            base_detalles = DetalleMovimiento.objects.select_related(
-                "producto", "movimiento__tipo_movimiento"
-            ).filter(
-                movimiento__fecha__gte=inicio_periodo,
-                movimiento__fecha__lt=fin_periodo,
-                movimiento__tipo_movimiento__nombre__in=["Entrada", "Salida"],
-            )
-            detalles_grafico = base_detalles
-            if tipo_filtro in ("entrada", "salida"):
-                detalles_grafico = detalles_grafico.filter(
-                    movimiento__tipo_movimiento__nombre__iexact=tipo_filtro
-                )
-            if producto_filtro:
-                detalles_grafico = detalles_grafico.filter(producto_id=producto_filtro)
-
-            acumulados = defaultdict(lambda: {"entradas": 0, "salidas": 0})
-            for detalle in detalles_grafico.iterator():
-                fecha = timezone.localtime(detalle.movimiento.fecha)
-                tipo = detalle.movimiento.tipo_movimiento.nombre.strip().lower()
-                if tipo in ("entrada", "salida"):
-                    acumulados[(fecha.year, fecha.month)]["entradas" if tipo == "entrada" else "salidas"] += detalle.cantidad
-
-            nombres_meses = ("Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre")
-            for anio_mes in meses:
-                valores = acumulados[anio_mes]
-                grafico_movimientos.append({
-                    "mes": f"{nombres_meses[anio_mes[1] - 1]} {anio_mes[0]}",
-                    "entradas": valores["entradas"],
-                    "salidas": valores["salidas"],
-                })
-            grafico_maximo = max([max(item["entradas"], item["salidas"]) for item in grafico_movimientos] or [1]) or 1
-
-            # Rankings por unidades movidas. Las salidas se consideran ventas según la regla del negocio.
-            detalles_ranking = base_detalles.values(
-                "producto_id", "producto__nombre", "movimiento__tipo_movimiento__nombre"
-            ).annotate(total=Sum("cantidad"))
-            totales = {"entrada": {}, "salida": {}}
-            nombres = {}
-            for fila in detalles_ranking:
-                tipo = fila["movimiento__tipo_movimiento__nombre"].strip().lower()
-                if tipo in totales:
-                    totales[tipo][fila["producto_id"]] = fila["total"] or 0
-                    nombres[fila["producto_id"]] = fila["producto__nombre"]
-            productos_activos = list(productos_filtro.values("id_producto", "nombre"))
-            for producto in productos_activos:
-                nombres[producto["id_producto"]] = producto["nombre"]
-            def crear_ranking(tipo, descendente):
-                pares = [(pid, totales[tipo].get(pid, 0), nombre) for pid, nombre in nombres.items()]
-                pares.sort(key=lambda elemento: ((-elemento[1] if descendente else elemento[1]), elemento[2].lower()))
-                return [{"nombre": nombre, "cantidad": cantidad} for _, cantidad, nombre in pares[:5]]
-            productos_mayor_entrada = crear_ranking("entrada", True)
-            productos_menor_entrada = crear_ranking("entrada", False)
-            productos_mayor_salida = crear_ranking("salida", True)
-            productos_menor_salida = crear_ranking("salida", False)
-
-    except (DatabaseError, ValueError):
+    except DatabaseError:
         logger.exception("Error cargando los indicadores del dashboard")
-        dashboard_error = "No se pudieron cargar los datos del inventario. Comprueba la conexión y las tablas de MySQL."
+        dashboard_error = (
+            "No se pudieron cargar los datos del inventario. "
+            "Comprueba la conexión y las tablas de MySQL."
+        )
 
     context = {
         "dashboard_error": dashboard_error,
@@ -271,18 +134,6 @@ def dashboard(request):
         "low_stock_threshold": LOW_STOCK_THRESHOLD,
         "alertas_stock": alertas_stock,
         "movimientos_recientes": movimientos_recientes,
-        "grafico_movimientos": grafico_movimientos,
-        "grafico_maximo": grafico_maximo,
-        "productos_filtro": productos_filtro,
-        "anios_disponibles": anios if 'anios' in locals() else [fecha_actual.year],
-        "anio_seleccionado": anio_filtro,
-        "mes_seleccionado": mes_filtro,
-        "tipo_seleccionado": tipo_filtro,
-        "producto_seleccionado": producto_filtro,
-        "productos_mayor_entrada": productos_mayor_entrada,
-        "productos_menor_entrada": productos_menor_entrada,
-        "productos_mayor_salida": productos_mayor_salida,
-        "productos_menor_salida": productos_menor_salida,
     }
     return render(request, "dashboard/index.html", context)
 
@@ -645,6 +496,18 @@ def producto_detalle(request, id_producto):
         if puede_ver_existencias
         else []
     )
+    catalog_path = reverse("inventario:productos_lista")
+    catalog_url = request.GET.get("return_url", "").strip()
+    if (
+        not url_has_allowed_host_and_scheme(
+            catalog_url,
+            allowed_hosts={request.get_host()},
+            require_https=request.is_secure(),
+        )
+        or urlsplit(catalog_url).path != catalog_path
+    ):
+        catalog_url = catalog_path
+
     return render(request, "inventario/producto_detalle.html", {
         "producto": producto,
         "imagen_producto": imagen_producto,
@@ -659,6 +522,7 @@ def producto_detalle(request, id_producto):
             request.user.is_superuser
             or request.user.has_perm("inventario.register_stock_movement")
         ),
+        "catalog_url": catalog_url,
     })
 
 
@@ -677,16 +541,6 @@ def _verificar_permiso_producto(usuario):
 @login_required
 def producto_form(request, id_producto=None):
     producto = get_object_or_404(Producto, pk=id_producto) if id_producto is not None else None
-    imagen_producto = (
-        ProductoImagen.objects.filter(
-            producto=producto,
-            orden=1,
-            principal=True,
-            activo=True,
-        ).first()
-        if producto
-        else None
-    )
     if producto is not None:
         _verificar_permiso_producto(request.user)
         if producto.archivado:
@@ -720,15 +574,9 @@ def producto_form(request, id_producto=None):
                             "PNG": ".png",
                             "WEBP": ".webp",
                         }[imagen_subida.image.format]
-                        imagen_ajustada = ajustar_imagen_producto(
-                            imagen_subida,
-                            zoom=form.cleaned_data["image_zoom"],
-                            posicion_x=form.cleaned_data["image_position_x"],
-                            posicion_y=form.cleaned_data["image_position_y"],
-                        )
                         nuevo_archivo = default_storage.save(
                             f"productos/{uuid4().hex}{extension}",
-                            imagen_ajustada,
+                            imagen_subida,
                         )
                         if imagen_anterior:
                             archivo_anterior = imagen_anterior.url
@@ -754,24 +602,6 @@ def producto_form(request, id_producto=None):
                     elif quitar_imagen and imagen_anterior:
                         archivo_anterior = imagen_anterior.url
                         imagen_anterior.delete()
-                    elif imagen_anterior and form.cleaned_data["image_adjusted"]:
-                        extension = Path(imagen_anterior.url).suffix.lower()
-                        if extension not in {".jpg", ".jpeg", ".png", ".webp"}:
-                            raise ValueError("El formato de imagen guardado no es compatible.")
-                        with default_storage.open(imagen_anterior.url, "rb") as imagen_actual:
-                            imagen_ajustada = ajustar_imagen_producto(
-                                imagen_actual,
-                                zoom=form.cleaned_data["image_zoom"],
-                                posicion_x=form.cleaned_data["image_position_x"],
-                                posicion_y=form.cleaned_data["image_position_y"],
-                            )
-                        archivo_anterior = imagen_anterior.url
-                        nuevo_archivo = default_storage.save(
-                            f"productos/{uuid4().hex}{extension}",
-                            imagen_ajustada,
-                        )
-                        imagen_anterior.url = nuevo_archivo
-                        imagen_anterior.save(update_fields=["url"])
 
                     nuevo_precio = form.cleaned_data["precio"]
                     precio_actual = ProductoPrecio.objects.filter(
@@ -802,14 +632,6 @@ def producto_form(request, id_producto=None):
                         )
                 messages.success(request, "Producto guardado correctamente.")
                 return redirect("inventario:productos_lista")
-            except (OSError, ValueError):
-                if nuevo_archivo:
-                    _delete_product_image_file(nuevo_archivo)
-                logger.exception("Error ajustando la imagen del producto")
-                form.add_error(
-                    "imagen",
-                    "No se pudo ajustar o guardar la imagen. Intenta con otra imagen.",
-                )
             except IntegrityError:
                 if nuevo_archivo:
                     _delete_product_image_file(nuevo_archivo)
@@ -825,7 +647,6 @@ def producto_form(request, id_producto=None):
     return render(request, "inventario/producto_form.html", {
         "form": form,
         "producto": producto,
-        "imagen_producto": imagen_producto,
         "titulo": "Editar producto" if producto else "Registrar producto",
     })
 
@@ -1205,12 +1026,6 @@ def movimiento_form(request):
                     "No se pudo registrar el movimiento. Comprueba la conexión y las tablas de MySQL.",
                 )
             else:
-                _notificar_stock_bajo(
-                    request,
-                    resultado,
-                    form.cleaned_data["producto"],
-                    form.cleaned_data["inventario"],
-                )
                 messages.success(
                     request,
                     f"Movimiento registrado. Stock actualizado de "
@@ -1270,12 +1085,6 @@ def ajustes_stock(request):
                     messages.info(request, "El stock ya coincide con el conteo físico; no se registró ningún ajuste.")
                     return redirect("inventario:ajustes_stock")
                 else:
-                    _notificar_stock_bajo(
-                        request,
-                        resultado,
-                        form.cleaned_data["producto"],
-                        form.cleaned_data["inventario"],
-                    )
                     messages.success(
                         request,
                         f"Ajuste registrado. Stock actualizado de "
@@ -1361,6 +1170,3 @@ def movimientos_historial(request):
         "filter_query": filter_params.urlencode(),
     })
  
-
-
-

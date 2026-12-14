@@ -1,5 +1,6 @@
 CREATE DATABASE  IF NOT EXISTS `rg_beauty` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci */ /*!80016 DEFAULT ENCRYPTION='N' */;
 USE `rg_beauty`;
+-- Esquema de tablas, sin registros de datos.
 -- MySQL dump 10.13  Distrib 8.0.43, for Win64 (x86_64)
 --
 -- Host: localhost    Database: rg_beauty
@@ -351,6 +352,27 @@ CREATE TABLE `django_session` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
+-- Table structure for table `inventario_registroacceso`
+--
+
+DROP TABLE IF EXISTS `inventario_registroacceso`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `inventario_registroacceso` (
+  `id` bigint NOT NULL AUTO_INCREMENT,
+  `nombre_usuario` varchar(150) NOT NULL,
+  `clave_sesion_hash` varchar(64) DEFAULT NULL,
+  `inicio` datetime(6) NOT NULL,
+  `cierre` datetime(6) DEFAULT NULL,
+  `usuario_id` int DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `clave_sesion_hash` (`clave_sesion_hash`),
+  KEY `inventario_registroacceso_usuario_id` (`usuario_id`),
+  CONSTRAINT `fk_registro_acceso_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `auth_user` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
 -- Table structure for table `estado_reserva`
 --
 
@@ -499,8 +521,10 @@ CREATE TABLE `movimiento_inventario` (
   `id_movimiento` int NOT NULL AUTO_INCREMENT,
   `id_inventario` int NOT NULL,
   `id_usuario` int NOT NULL,
+  `usuario_nombre_historico` varchar(150) NOT NULL,
   `id_tipo_movimiento` int NOT NULL,
   `fecha` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `fecha_registro` datetime(6) NOT NULL,
   `motivo` varchar(255) NOT NULL,
   `observacion` text,
   PRIMARY KEY (`id_movimiento`),
@@ -509,7 +533,7 @@ CREATE TABLE `movimiento_inventario` (
   KEY `fk_movimiento_tipo` (`id_tipo_movimiento`),
   CONSTRAINT `fk_movimiento_inventario` FOREIGN KEY (`id_inventario`) REFERENCES `inventario` (`id_inventario`),
   CONSTRAINT `fk_movimiento_tipo` FOREIGN KEY (`id_tipo_movimiento`) REFERENCES `tipo_movimiento` (`id_tipo_movimiento`),
-  CONSTRAINT `fk_movimiento_usuario` FOREIGN KEY (`id_usuario`) REFERENCES `usuario` (`id_usuario`)
+  CONSTRAINT `fk_movimiento_usuario` FOREIGN KEY (`id_usuario`) REFERENCES `auth_user` (`id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -570,13 +594,17 @@ CREATE TABLE `producto` (
   `nombre` varchar(150) NOT NULL,
   `descripcion` text,
   `activo` tinyint(1) NOT NULL DEFAULT '1',
+  `archivado` tinyint(1) NOT NULL DEFAULT '0',
   `fecha_creacion` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `creado_por_id` int DEFAULT NULL,
   PRIMARY KEY (`id_producto`),
   UNIQUE KEY `sku` (`sku`),
   KEY `fk_producto_categoria` (`id_categoria_producto`),
   KEY `fk_producto_marca` (`id_marca`),
+  KEY `fk_producto_creado_por` (`creado_por_id`),
   CONSTRAINT `fk_producto_categoria` FOREIGN KEY (`id_categoria_producto`) REFERENCES `categoria_producto` (`id_categoria_producto`),
-  CONSTRAINT `fk_producto_marca` FOREIGN KEY (`id_marca`) REFERENCES `marca` (`id_marca`)
+  CONSTRAINT `fk_producto_marca` FOREIGN KEY (`id_marca`) REFERENCES `marca` (`id_marca`),
+  CONSTRAINT `fk_producto_creado_por` FOREIGN KEY (`creado_por_id`) REFERENCES `auth_user` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -737,11 +765,13 @@ DROP TABLE IF EXISTS `stock`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `stock` (
+  `id_stock` int NOT NULL AUTO_INCREMENT,
   `id_inventario` int NOT NULL,
   `id_producto` int NOT NULL,
   `cantidad_actual` int NOT NULL DEFAULT '0',
   `fecha_actualizacion` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (`id_inventario`,`id_producto`),
+  PRIMARY KEY (`id_stock`),
+  UNIQUE KEY `stock_inventario_producto_uniq` (`id_inventario`,`id_producto`),
   KEY `fk_stock_producto` (`id_producto`),
   CONSTRAINT `fk_stock_inventario` FOREIGN KEY (`id_inventario`) REFERENCES `inventario` (`id_inventario`),
   CONSTRAINT `fk_stock_producto` FOREIGN KEY (`id_producto`) REFERENCES `producto` (`id_producto`),
@@ -847,4 +877,4 @@ CREATE TABLE `venta` (
 /*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
--- Dump completed on 2026-10-23 22:11:01
+-- Esquema ajustado a las migraciones de inventario hasta la 0012.

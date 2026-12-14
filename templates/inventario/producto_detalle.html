@@ -14,7 +14,7 @@
         <p>Detalle del producto y su información de catálogo.</p>
     </div>
     <div class="page-actions">
-        <a href="{% url 'inventario:productos_lista' %}" class="button button-secondary">Volver al catálogo</a>
+        <a href="{{ catalog_url }}" class="button button-secondary">Volver al catálogo</a>
         {% if puede_registrar_movimiento and not producto.archivado %}
         <a href="{% url 'inventario:movimiento_form' %}?producto={{ producto.pk }}" class="button button-secondary">Registrar entrada o salida</a>
         {% endif %}
